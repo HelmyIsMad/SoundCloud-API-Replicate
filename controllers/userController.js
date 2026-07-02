@@ -22,7 +22,7 @@ const deleteFileSafe = (filePath) => {
 };
 
 // Add song to favorites
-exports.addToFavorite = async (req, res) => {
+exports.addToFavorite = async (req, res, next) => {
   try {
     const { songId } = req.body;
 
@@ -51,12 +51,12 @@ exports.addToFavorite = async (req, res) => {
     });
   } catch (error) {
     console.error('Add to favorite error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Update user profile
-exports.updateProfile = async (req, res) => {
+exports.updateProfile = async (req, res, next) => {
   try {
     const { username, email, password } = req.body;
     const user = await User.findById(req.user.userId);
@@ -131,12 +131,12 @@ exports.updateProfile = async (req, res) => {
   } catch (error) {
     console.error('Update profile error:', error);
     if (req.file) deleteFileSafe(req.file.path);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Delete user account (cascade deletions)
-exports.deleteAccount = async (req, res) => {
+exports.deleteAccount = async (req, res, next) => {
   try {
     const user = await User.findById(req.user.userId);
     if (!user) {
@@ -155,6 +155,15 @@ exports.deleteAccount = async (req, res) => {
     // 3. Delete song documents from DB
     await Song.deleteMany({ creator: user._id });
 
+    // Pull the deleted songs from everyone's favorites lists
+    const songIds = songs.map(song => song._id);
+    if (songIds.length > 0) {
+      await User.updateMany(
+        { favorites: { $in: songIds } },
+        { $pull: { favorites: { $in: songIds } } }
+      );
+    }
+
     // 4. Delete user's avatar from disk
     deleteFileSafe(user.avatarPath);
 
@@ -166,12 +175,12 @@ exports.deleteAccount = async (req, res) => {
     });
   } catch (error) {
     console.error('Delete account error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Get all songs created by a specific user (public)
-exports.getSongsByUser = async (req, res) => {
+exports.getSongsByUser = async (req, res, next) => {
   try {
     const { userId } = req.params;
 
@@ -184,9 +193,19 @@ exports.getSongsByUser = async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
+    // Parse page and limit from query parameters
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit) || 10));
+    const skip = (page - 1) * limit;
+
     const songs = await Song.find({ creator: userId })
       .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
       .populate('creator', 'username email avatarPath');
+
+    const totalSongs = await Song.countDocuments({ creator: userId });
+    const totalPages = Math.ceil(totalSongs / limit);
 
     res.json({
       user: {
@@ -194,11 +213,135 @@ exports.getSongsByUser = async (req, res) => {
         username: user.username,
         avatarPath: user.avatarPath
       },
-      songs
+      songs,
+      pagination: {
+        totalSongs,
+        totalPages,
+        currentPage: page,
+        limit
+      }
     });
   } catch (error) {
     console.error('Get songs by user error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
+
+// Remove a song from the current user's favorites
+exports.removeFromFavorite = async (req, res, next) => {
+  try {
+    const { songId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(songId)) {
+      return res.status(400).json({ error: 'Invalid Song ID format' });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      req.user.userId,
+      { $pull: { favorites: songId } },
+      { new: true }
+    ).populate('favorites');
+
+    res.json({
+      message: 'Song removed from favorites successfully',
+      favorites: user.favorites
+    });
+  } catch (error) {
+    console.error('Remove from favorite error:', error);
+    next(error);
+  }
+};
+
+// Get current user's full favorites list
+exports.getFavorites = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.userId)
+      .populate({
+        path: 'favorites',
+        populate: { path: 'creator', select: 'username avatarPath' }
+      });
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    res.json({ favorites: user.favorites });
+  } catch (error) {
+    console.error('Get favorites error:', error);
+    next(error);
+  }
+};
+
+// Get a user's public profile by userId (any user, optional auth for isOwner flag)
+exports.getProfile = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).json({ error: 'Invalid user ID format' });
+    }
+
+    const user = await User.findById(userId).select('-password');
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    // Determine ownership — req.user is set by optionalAuth if a valid token was sent
+    const isOwner = req.user?.userId === user._id.toString();
+
+    res.json({
+      user: {
+        id: user._id,
+        username: user.username,
+        email: user.email,
+        avatarPath: user.avatarPath,
+        createdAt: user.createdAt
+      },
+      isOwner
+    });
+  } catch (error) {
+    console.error('Get profile error:', error);
+    next(error);
+  }
+};
+
+// Get all songs uploaded by the logged-in user (authenticated, private)
+exports.getMySongs = async (req, res, next) => {
+  try {
+    const userId = req.user.userId;
+    const user = await User.findById(userId);
+
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(req.query.limit) || 10));
+    const skip = (page - 1) * limit;
+
+    const songs = await Song.find({ creator: userId })
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('creator', 'username email avatarPath');
+
+    const totalSongs = await Song.countDocuments({ creator: userId });
+    const totalPages = Math.ceil(totalSongs / limit);
+
+    res.json({
+      songs,
+      pagination: {
+        totalSongs,
+        totalPages,
+        currentPage: page,
+        limit
+      }
+    });
+  } catch (error) {
+    console.error('Get my songs error:', error);
+    next(error);
+  }
+};
+
+
 

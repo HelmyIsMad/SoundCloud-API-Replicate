@@ -1,6 +1,8 @@
 const Song = require('../models/song');
+const User = require('../models/user');
 const fs = require('fs');
 const mongoose = require('mongoose');
+
 
 
 // Helper to delete files in case of errors
@@ -31,7 +33,7 @@ const deleteFileSafe = (filePath) => {
 };
 
 // Create a new song
-exports.createSong = async (req, res) => {
+exports.createSong = async (req, res, next) => {
   try {
     const { title } = req.body;
 
@@ -77,12 +79,12 @@ exports.createSong = async (req, res) => {
     console.error('Create song error:', error);
     // Clean up uploaded files in case of server error
     deleteFiles(req.files);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Update song data (except song audio file)
-exports.updateSong = async (req, res) => {
+exports.updateSong = async (req, res, next) => {
   try {
     const { title } = req.body;
     const song = await Song.findById(req.params.id);
@@ -125,12 +127,12 @@ exports.updateSong = async (req, res) => {
   } catch (error) {
     console.error('Update song error:', error);
     if (req.file) deleteFileSafe(req.file.path);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Delete song (and its files)
-exports.deleteSong = async (req, res) => {
+exports.deleteSong = async (req, res, next) => {
   try {
     const song = await Song.findById(req.params.id);
 
@@ -150,17 +152,23 @@ exports.deleteSong = async (req, res) => {
     // Delete song document from database
     await Song.findByIdAndDelete(song._id);
 
+    // Pull the deleted song from all users' favorites list
+    await User.updateMany(
+      { favorites: song._id },
+      { $pull: { favorites: song._id } }
+    );
+
     res.json({
       message: 'Song and all associated files deleted successfully'
     });
   } catch (error) {
     console.error('Delete song error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Get top 10 viewed songs
-exports.getTopSongs = async (req, res) => {
+exports.getTopSongs = async (req, res, next) => {
   try {
     const songs = await Song.find()
       .sort({ views: -1 })
@@ -170,12 +178,12 @@ exports.getTopSongs = async (req, res) => {
     res.json(songs);
   } catch (error) {
     console.error('Get top songs error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 
 // Get single song by ID and increment view count
-exports.getSongById = async (req, res) => {
+exports.getSongById = async (req, res, next) => {
   try {
     const { id } = req.params;
 
@@ -196,7 +204,7 @@ exports.getSongById = async (req, res) => {
     res.json(song);
   } catch (error) {
     console.error('Get song by ID error:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    next(error);
   }
 };
 

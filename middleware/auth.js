@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 
-module.exports = (req, res, next) => {
+// Strict auth — rejects unauthenticated requests with 401
+const auth = (req, res, next) => {
   const authHeader = req.header('Authorization') || req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -20,3 +21,25 @@ module.exports = (req, res, next) => {
     return res.status(401).json({ error: 'Invalid token' });
   }
 };
+
+// Optional auth — silently attaches req.user if a valid token is present,
+// otherwise continues without rejecting the request
+const optionalAuth = (req, res, next) => {
+  const authHeader = req.header('Authorization') || req.headers.authorization;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.split(' ')[1];
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret');
+      req.user = decoded;
+    } catch {
+      // Invalid/expired token — silently ignore for optional auth
+    }
+  }
+
+  next();
+};
+
+module.exports = auth;
+module.exports.optionalAuth = optionalAuth;
+
